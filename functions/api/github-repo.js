@@ -146,14 +146,65 @@ function buildGitHubHeaders(env) {
 }
 
 function parseHumanSizeToBytes(sizeStr) {
-  const m = String(sizeStr || "").match(/(\d+(?:\.\d+)?)\s*(Bytes|KB|MB|GB)/i);
+  const m = String(sizeStr || "").match(/(\d+(?:\.\d+)?)\s*(Bytes|GiB|GB|MiB|MB|KiB|KB|B)\b/i);
   if (!m) return 0;
   const num = parseFloat(m[1]);
   const unit = m[2].toUpperCase();
-  if (unit === "GB") return Math.round(num * 1024 * 1024 * 1024);
-  if (unit === "MB") return Math.round(num * 1024 * 1024);
-  if (unit === "KB") return Math.round(num * 1024);
+  if (unit === "GB" || unit === "GIB") return Math.round(num * 1024 * 1024 * 1024);
+  if (unit === "MB" || unit === "MIB") return Math.round(num * 1024 * 1024);
+  if (unit === "KB" || unit === "KIB") return Math.round(num * 1024);
   return Math.round(num);
+}
+
+function filterReleaseAssetsForTag(assets, tagName) {
+  if (!Array.isArray(assets) || !assets.length) return [];
+  const coreVerMatch = String(tagName || "").match(/(\d+\.\d+\.\d+)/);
+  if (!coreVerMatch) return assets;
+  const cleanVer = coreVerMatch[1];
+  const hasCurrentVerAsset = assets.some((a) => String(a.name || "").includes(cleanVer));
+  if (!hasCurrentVerAsset) return assets;
+  const semverInNameRe = /(\d+\.\d+\.\d+)/;
+  return assets.filter((a) => {
+    const m = String(a.name || "").match(semverInNameRe);
+    if (!m) return true;
+    return m[1] === cleanVer;
+  });
+}
+
+function extractLatestChangelogRelease(changelogMd, tagHint, repoSlug, sourceLabel) {
+  if (!changelogMd) return null;
+  const lines = String(changelogMd).split(/\r?\n/);
+  let foundTag = "";
+  const bodyLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const hMatch = line.match(/^##\s+\[?(v?\d+\.\d+\.\d+[^\s\]]*)\]?/i);
+    if (hMatch) {
+      if (!foundTag) {
+        const candidate = hMatch[1].startsWith("v") ? hMatch[1] : `v${hMatch[1]}`;
+        if (!tagHint || candidate.toLowerCase() === String(tagHint).toLowerCase()) {
+          foundTag = candidate;
+          continue;
+        }
+      } else {
+        break;
+      }
+    } else if (foundTag) {
+      bodyLines.push(line);
+    }
+  }
+  if (!foundTag) return null;
+  const body = bodyLines.join("\n").trim();
+  if (!body) return null;
+  return {
+    source: sourceLabel || "",
+    tag_name: foundTag,
+    name: foundTag,
+    body,
+    published_at: "",
+    html_url: `https://github.com/${repoSlug}/blob/HEAD/CHANGELOG.md`,
+    assets: []
+  };
 }
 
 function decodeHtmlEntities(str) {
@@ -198,16 +249,19 @@ async function fetchReleaseViaWeb(repo, sourceLabel) {
     const assets = [];
     if (assetsRes.ok) {
       const html = await assetsRes.text();
-      const re = /href="(\/[^"]+\/releases\/download\/[^"]+)"[\s\S]*?(\d+(?:\.\d+)?\s*(?:Bytes|KB|MB|GB))/gi;
-      let m;
+      const blocks = html.split(/<li\b/i);
       const seen = new Set();
-      while ((m = re.exec(html)) !== null) {
-        const url = "https://github.com" + m[1];
+      for (let i = 1; i < blocks.length; i++) {
+        const chunk = blocks[i];
+        const hrefMatch = chunk.match(/href="(\/[^"]+\/releases\/download\/[^"]+)"/i);
+        if (!hrefMatch) continue;
+        const url = "https://github.com" + hrefMatch[1];
         if (seen.has(url)) continue;
         seen.add(url);
+        const sizeMatch = chunk.match(/(\d+(?:\.\d+)?\s*(?:Bytes|GiB|GB|MiB|MB|KiB|KB|B))\b/i);
         assets.push({
-          name: decodeURIComponent(m[1].split("/").pop() || ""),
-          size: parseHumanSizeToBytes(m[2]),
+          name: decodeURIComponent(hrefMatch[1].split("/").pop() || ""),
+          size: sizeMatch ? parseHumanSizeToBytes(sizeMatch[1]) : 0,
           url
         });
       }
@@ -236,7 +290,7 @@ async function fetchReleaseViaWeb(repo, sourceLabel) {
       body,
       published_at: publishedAt,
       html_url: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
-      assets
+      assets: filterReleaseAssetsForTag(assets, tag)
     };
   } catch (_e) {
     return null;
@@ -245,22 +299,24 @@ async function fetchReleaseViaWeb(repo, sourceLabel) {
 
 function normalizeRelease(relJson, sourceLabel) {
   if (!relJson) return null;
+  const tag = relJson.tag_name || "";
+  const rawAssets = Array.isArray(relJson.assets)
+    ? relJson.assets
+        .map((a) => ({
+          name: String(a.name || ""),
+          size: Number(a.size || 0),
+          url: sanitizeHttpUrl(a.browser_download_url)
+        }))
+        .filter((a) => a.name && a.url)
+    : [];
   return {
     source: sourceLabel || "",
-    tag_name: relJson.tag_name || "",
-    name: relJson.name || relJson.tag_name || "",
+    tag_name: tag,
+    name: relJson.name || tag,
     body: relJson.body || "",
     published_at: relJson.published_at || "",
     html_url: sanitizeHttpUrl(relJson.html_url),
-    assets: Array.isArray(relJson.assets)
-      ? relJson.assets
-          .map((a) => ({
-            name: String(a.name || ""),
-            size: Number(a.size || 0),
-            url: sanitizeHttpUrl(a.browser_download_url)
-          }))
-          .filter((a) => a.name && a.url)
-      : []
+    assets: filterReleaseAssetsForTag(rawAssets, tag)
   };
 }
 
@@ -392,7 +448,7 @@ export async function onRequestGet(context) {
   }
 
   const memKey = `repo:${repo.toLowerCase()}`;
-  const cacheKey = new Request(`${reqUrl.origin}/api/github-repo?repo=${encodeURIComponent(repo.toLowerCase())}&v=7`, {
+  const cacheKey = new Request(`${reqUrl.origin}/api/github-repo?repo=${encodeURIComponent(repo.toLowerCase())}&v=8`, {
     method: "GET"
   });
 
@@ -411,6 +467,11 @@ export async function onRequestGet(context) {
     ];
     if (isStudio) {
       fetches.push(fetch(`https://api.github.com/repos/${ORG_NAME}/Standalone/releases/latest`, { headers }));
+      fetches.push(
+        fetch(`https://raw.githubusercontent.com/${ORG_NAME}/Studio/HEAD/CHANGELOG.md`, {
+          headers: { "User-Agent": "cutefish-web/2.0" }
+        }).then((r) => (r.ok ? r.text() : "")).catch(() => "")
+      );
     }
 
     const results = await Promise.all(fetches);
@@ -418,6 +479,7 @@ export async function onRequestGet(context) {
     const relRes = results[1];
     const readmeMd = results[2];
     const standaloneRelRes = isStudio ? results[3] : null;
+    const studioChangelogMd = isStudio ? (results[4] || "") : "";
 
     const readmeMeta = parseReadmeHeader(readmeMd);
     const readmeSections = parseReadmeSections(readmeMd);
@@ -437,6 +499,17 @@ export async function onRequestGet(context) {
     }
     if (webFallbacks.length) {
       await Promise.all(webFallbacks);
+    }
+
+    if (isStudio && studioChangelogMd) {
+      const targetTag = standaloneRelease ? standaloneRelease.tag_name : "";
+      const clRel = extractLatestChangelogRelease(studioChangelogMd, targetTag, `${ORG_NAME}/Studio`, "Studio")
+        || extractLatestChangelogRelease(studioChangelogMd, "", `${ORG_NAME}/Studio`, "Studio");
+      if (clRel && (!mainRelease || isReleaseNewer(clRel, mainRelease))) {
+        mainRelease = clRel;
+      } else if (mainRelease && standaloneRelease && isReleaseNewer(standaloneRelease, mainRelease) && !mainRelease.assets.length) {
+        mainRelease = null;
+      }
     }
 
     const releases = [];

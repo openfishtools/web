@@ -3,7 +3,7 @@
 
   var API_BASE = "/api/github-repo";
   var DEFAULT_ICON = "https://raw.githubusercontent.com/openfishtools/.github/main/profile/assets/projects/openfishtools.svg";
-  var LS_PREFIX = "ofts_store_cache_v2_";
+  var LS_PREFIX = "ofts_store_cache_v3_";
 
   function readLocalCache(key) {
     try {
@@ -24,15 +24,18 @@
   }
 
   var ACTION_META = {
-    visit: { label: { id: "Visit", en: "Visit" } },
-    download: { label: { id: "Download", en: "Download" } },
-    install: { label: { id: "Install", en: "Install" } }
+    visit: { icon: "open_in_new", label: { id: "Buka Web", en: "Open Web" } },
+    repo: { icon: "open_in_new", label: { id: "Buka GitHub", en: "View GitHub" } },
+    download: { icon: "download", label: { id: "Download", en: "Download" } },
+    install: { icon: "download", label: { id: "Download", en: "Download" } }
   };
 
   var OS_EXTENSIONS = {
     android: [".apk"],
-    windows: [".exe"],
-    macos: [".dmg", ".pkg"]
+    windows: [".exe", ".msi"],
+    macos: [".dmg", ".pkg"],
+    zxp: [".zxp"],
+    archive: [".zip", ".7z", ".tar.gz"]
   };
 
   var UI_TEXT = {
@@ -55,8 +58,21 @@
       webApp: "Web App",
       showMore: "Lihat selengkapnya",
       showLess: "Tampilkan lebih sedikit",
-      chooseFile: "Pilih File Unduhan",
-      chooseFileSub: "Tersedia beberapa file untuk"
+      chooseFile: "Pilih Paket Unduhan",
+      chooseFileSub: "Pilih varian untuk",
+      recommended: "Direkomendasikan",
+      winInstaller: "Windows Installer (x64)",
+      winPortable: "Windows Portable (x64)",
+      winPortableSub: "Langsung jalan tanpa instalasi",
+      macUniversal: "macOS Universal (Apple Silicon & Intel)",
+      macArm64: "macOS Apple Silicon (M1-M4)",
+      macIntel: "macOS Intel (x64)",
+      macPkg: "macOS Package Installer (.pkg)",
+      androidArm64: "Android APK (ARM64)",
+      zxpPackage: "Paket Ekstensi Adobe (.zxp)",
+      macGatekeeperHint: "Jika macOS menahan pembukaan pertama kali, klik kanan aplikasi lalu pilih Open, atau jalankan perintah ini di Terminal:",
+      copyCmd: "Salin",
+      copiedCmd: "Tersalin"
     },
     en: {
       searchPlaceholder: "Search apps...",
@@ -77,8 +93,21 @@
       webApp: "Web App",
       showMore: "Show more",
       showLess: "Show less",
-      chooseFile: "Choose File to Download",
-      chooseFileSub: "Multiple files available for"
+      chooseFile: "Choose Download Package",
+      chooseFileSub: "Select a variant for",
+      recommended: "Recommended",
+      winInstaller: "Windows Installer (x64)",
+      winPortable: "Windows Portable (x64)",
+      winPortableSub: "No installation required",
+      macUniversal: "macOS Universal (Apple Silicon & Intel)",
+      macArm64: "macOS Apple Silicon (M1-M4)",
+      macIntel: "macOS Intel (x64)",
+      macPkg: "macOS Package Installer (.pkg)",
+      androidArm64: "Android APK (ARM64)",
+      zxpPackage: "Adobe Extension Package (.zxp)",
+      macGatekeeperHint: "If macOS Gatekeeper blocks first launch, right-click the app and choose Open, or run in Terminal:",
+      copyCmd: "Copy",
+      copiedCmd: "Copied"
     }
   };
 
@@ -180,6 +209,10 @@
   function detectUserOs() {
     var ua = (navigator.userAgent || "").toLowerCase();
     if (ua.indexOf("android") !== -1) return "android";
+    if (/iphone|ipad|ipod/.test(ua)) return "web";
+    if ((ua.indexOf("macintosh") !== -1 || ua.indexOf("mac os") !== -1) && navigator.maxTouchPoints && navigator.maxTouchPoints > 1) {
+      return "web";
+    }
     if (ua.indexOf("windows") !== -1) return "windows";
     if (ua.indexOf("mac os") !== -1 || ua.indexOf("macintosh") !== -1) return "macos";
     return "web";
@@ -189,7 +222,8 @@
     var list = [];
     if (!repoData) {
       var fallbackUrl = (app && (app.homepage || app.html_url)) || "#";
-      return [{ id: "repo", label: "GitHub", action: "visit", url: fallbackUrl }];
+      var hasWeb = Boolean(app && app.homepage);
+      return [{ id: hasWeb ? "web" : "repo", label: hasWeb ? "Web" : "GitHub", action: hasWeb ? "visit" : "repo", url: fallbackUrl }];
     }
 
     if (repoData.homepage) {
@@ -197,20 +231,26 @@
     }
 
     var assets = (repoData.release && Array.isArray(repoData.release.assets)) ? repoData.release.assets : [];
-    var hasExe = false, hasDmg = false, hasApk = false;
+    var hasWin = false, hasMac = false, hasApk = false, hasZxp = false, hasArchive = false;
     for (var i = 0; i < assets.length; i++) {
       var n = String(assets[i].name || "").toLowerCase();
-      if (n.endsWith(".exe")) hasExe = true;
-      else if (n.endsWith(".dmg") || n.endsWith(".pkg")) hasDmg = true;
+      if (n.endsWith(".exe") || n.endsWith(".msi")) hasWin = true;
+      else if (n.endsWith(".dmg") || n.endsWith(".pkg")) hasMac = true;
       else if (n.endsWith(".apk")) hasApk = true;
+      else if (n.endsWith(".zxp")) hasZxp = true;
+      else if (n.endsWith(".zip") || n.endsWith(".7z") || n.endsWith(".tar.gz")) hasArchive = true;
     }
 
-    if (hasExe) list.push({ id: "windows", label: "Windows", action: "download" });
-    if (hasDmg) list.push({ id: "macos", label: "macOS", action: "install" });
-    if (hasApk) list.push({ id: "android", label: "Android", action: "install" });
+    if (hasWin) list.push({ id: "windows", label: "Windows", action: "download" });
+    if (hasMac) list.push({ id: "macos", label: "macOS", action: "download" });
+    if (hasApk) list.push({ id: "android", label: "Android", action: "download" });
+    if (hasZxp) list.push({ id: "zxp", label: "ZXP", action: "download" });
+    if (hasArchive && !hasWin && !hasMac && !hasApk) {
+      list.push({ id: "archive", label: "ZIP", action: "download" });
+    }
 
     if (!list.length) {
-      list.push({ id: "repo", label: "GitHub", action: "visit", url: (app && app.html_url) || "#" });
+      list.push({ id: "repo", label: "GitHub", action: "repo", url: (app && app.html_url) || "#" });
     }
 
     return list;
@@ -229,6 +269,7 @@
     var key = ACTION_META[actionType] ? actionType : "visit";
     return {
       key: key,
+      icon: ACTION_META[key].icon || "open_in_new",
       label: pickLocale(ACTION_META[key].label)
     };
   }
@@ -240,25 +281,99 @@
     return null;
   }
 
+  function assetPriorityScore(asset, platformId) {
+    var n = String((asset && asset.name) || "").toLowerCase();
+    if (platformId === "windows") {
+      if (n.indexOf("setup") !== -1 || n.endsWith(".msi")) return 0;
+      return 1;
+    }
+    if (platformId === "macos") {
+      if (n.indexOf("universal") !== -1) return 0;
+      if (n.indexOf("arm64") !== -1 || n.indexOf("aarch64") !== -1) return 1;
+      return 2;
+    }
+    return 0;
+  }
+
+  function describeAsset(asset, platformId, totalCount) {
+    var rawName = String((asset && asset.name) || "");
+    var lower = rawName.toLowerCase();
+    var title = rawName;
+    var subtitle = rawName;
+    var badge = "";
+
+    if (platformId === "windows") {
+      if (lower.indexOf("setup") !== -1 || lower.endsWith(".msi")) {
+        title = t("winInstaller");
+        if (totalCount > 1) badge = t("recommended");
+      } else if (lower.indexOf("standalone") !== -1 || lower.indexOf("portable") !== -1) {
+        title = t("winPortable");
+        subtitle = t("winPortableSub") + " (" + rawName + ")";
+      }
+    } else if (platformId === "macos") {
+      if (lower.endsWith(".pkg")) {
+        title = t("macPkg");
+      } else if (lower.indexOf("universal") !== -1) {
+        title = t("macUniversal");
+        if (totalCount > 1) badge = t("recommended");
+      } else if (lower.indexOf("arm64") !== -1 || lower.indexOf("aarch64") !== -1) {
+        title = t("macArm64");
+      } else if (lower.indexOf("x64") !== -1 || lower.indexOf("x86_64") !== -1 || lower.indexOf("intel") !== -1) {
+        title = t("macIntel");
+      }
+    } else if (platformId === "android") {
+      if (lower.indexOf("arm64") !== -1) {
+        title = t("androidArm64");
+      }
+    } else if (platformId === "zxp") {
+      title = t("zxpPackage");
+    }
+
+    return { title: title, subtitle: subtitle, badge: badge };
+  }
+
   function getMatchingAssets(repoData, platformId) {
     if (!repoData || !repoData.release || !Array.isArray(repoData.release.assets)) return [];
     var exts = OS_EXTENSIONS[platformId];
     if (!exts || !exts.length) return [];
-    return repoData.release.assets.filter(function (asset) {
+    var coreVerMatch = String(repoData.release.tag_name || "").match(/(\d+\.\d+\.\d+)/);
+    var cleanVer = coreVerMatch ? coreVerMatch[1] : "";
+    var semverRe = /(\d+\.\d+\.\d+)/;
+
+    var matched = repoData.release.assets.filter(function (asset) {
       var name = String(asset.name || "").toLowerCase();
       for (var i = 0; i < exts.length; i++) {
         if (name.endsWith(exts[i])) return true;
       }
       return false;
     });
+
+    if (cleanVer) {
+      var hasCurrent = matched.some(function (a) {
+        return String(a.name || "").indexOf(cleanVer) !== -1;
+      });
+      if (hasCurrent) {
+        matched = matched.filter(function (a) {
+          var m = String(a.name || "").match(semverRe);
+          return !m || m[1] === cleanVer;
+        });
+      }
+    }
+
+    matched.sort(function (a, b) {
+      return assetPriorityScore(a, platformId) - assetPriorityScore(b, platformId);
+    });
+    return matched;
   }
 
   function resolvePlatformTarget(app, plat, repoData) {
     if (!plat) {
       return { url: (app && app.html_url) || "#", assets: [] };
     }
-    if (plat.id === "web" || plat.action === "visit") {
-      var liveWebUrl = (repoData && repoData.homepage) || plat.url || (app && app.html_url) || "#";
+    if (plat.id === "web" || plat.id === "repo" || plat.action === "visit" || plat.action === "repo") {
+      var liveWebUrl = plat.id === "web"
+        ? ((repoData && repoData.homepage) || plat.url || (app && app.html_url) || "#")
+        : (plat.url || (app && app.html_url) || "#");
       return { url: liveWebUrl, assets: [] };
     }
     var assets = getMatchingAssets(repoData, plat.id);
@@ -277,7 +392,7 @@
     if (state.repoCache[slug] || state.repoLoading[slug]) return;
 
     state.repoLoading[slug] = true;
-    fetch(API_BASE + "?v=7&repo=" + encodeURIComponent(slug), { cache: "no-store" })
+    fetch(API_BASE + "?v=8&repo=" + encodeURIComponent(slug), { cache: "no-store" })
       .then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
@@ -313,11 +428,18 @@
 
     els.assetList.innerHTML = assets.map(function (asset) {
       var sizeStr = formatBytes(asset.size);
+      var desc = describeAsset(asset, plat.id, assets.length);
+      var subParts = [];
+      if (desc.subtitle && desc.subtitle !== desc.title) subParts.push(desc.subtitle);
+      if (sizeStr) subParts.push(sizeStr);
       return (
         '<a class="store-asset-item" href="' + escapeHtml(asset.url) + '" target="_blank" rel="noopener noreferrer" data-close-sheet="1">' +
         '  <div class="store-asset-meta">' +
-        '    <span class="store-asset-name">' + escapeHtml(asset.name) + "</span>" +
-        (sizeStr ? '<span class="store-asset-size">' + escapeHtml(sizeStr) + "</span>" : "") +
+        '    <div class="store-asset-title-row">' +
+        '      <span class="store-asset-name">' + escapeHtml(desc.title) + "</span>" +
+        (desc.badge ? '<span class="store-asset-badge">' + escapeHtml(desc.badge) + "</span>" : "") +
+        "    </div>" +
+        (subParts.length ? '<span class="store-asset-size">' + escapeHtml(subParts.join(" · ")) + "</span>" : "") +
         "  </div>" +
         '  <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">download</span>' +
         "</a>"
@@ -829,22 +951,23 @@
       }
       if (currentPlat && currentPlat.id === "web") {
         statBoxes.push({ label: "Platform", value: t("webApp") });
-      } else if (resolved && resolved.assets.length === 1) {
-        var singleExt = (resolved.assets[0].name || "").split(".").pop();
-        if (resolved.assets[0].size) {
-          statBoxes.push({ label: getLang() === "id" ? "Ukuran" : "Size", value: formatBytes(resolved.assets[0].size) });
+      } else if (resolved && resolved.assets.length >= 1) {
+        var primaryAsset = resolved.assets[0];
+        var primaryName = String(primaryAsset.name || "");
+        var extStr = primaryName.indexOf(".") !== -1 ? primaryName.split(".").pop().toUpperCase() : "";
+        if (primaryAsset.size) {
+          statBoxes.push({ label: getLang() === "id" ? "Ukuran" : "Size", value: formatBytes(primaryAsset.size) });
         }
-        if (singleExt) {
-          statBoxes.push({ label: "Format", value: "." + singleExt.toUpperCase() });
-        }
-      } else if (resolved && resolved.assets.length > 1) {
-        var multiExt = (resolved.assets[0].name || "").split(".").pop();
-        statBoxes.push({
-          label: "Files",
-          value: resolved.assets.length + " " + (getLang() === "id" ? "file" : "files")
-        });
-        if (multiExt) {
-          statBoxes.push({ label: "Format", value: "." + multiExt.toUpperCase() });
+        if (extStr) {
+          var fmtVal = "." + extStr;
+          if (currentPlat && currentPlat.id === "macos" && /universal/i.test(primaryName)) {
+            fmtVal = "Universal ." + extStr;
+          } else if (currentPlat && currentPlat.id === "android" && /arm64/i.test(primaryName)) {
+            fmtVal = "ARM64 ." + extStr;
+          } else if (resolved.assets.length > 1) {
+            fmtVal = "." + extStr + " (" + resolved.assets.length + ")";
+          }
+          statBoxes.push({ label: "Format", value: fmtVal });
         }
       } else {
         statBoxes.push({ label: getLang() === "id" ? "Sumber" : "Source", value: "GitHub" });
@@ -864,6 +987,34 @@
         "</div>"
       : "";
 
+    var macHintHtml = "";
+    if (
+      !isRepoLoading &&
+      currentPlat &&
+      currentPlat.id === "macos" &&
+      resolved &&
+      resolved.assets.length >= 1 &&
+      /\.dmg$/i.test(resolved.assets[0].name || "")
+    ) {
+      var xattrCmd = 'xattr -cr "/Applications/FishTools Studio.app"';
+      macHintHtml =
+        '<div class="store-mac-hint">' +
+        '  <p class="store-mac-hint-text">' + escapeHtml(t("macGatekeeperHint")) + "</p>" +
+        '  <div class="store-mac-cmd-row">' +
+        '    <code class="store-mac-cmd-code">' + escapeHtml(xattrCmd) + "</code>" +
+        '    <button type="button" class="store-mac-copy-btn" data-copy-cmd="' + escapeHtml(xattrCmd) + '">' +
+        '      <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">content_copy</span>' +
+        '      <span class="store-mac-copy-label">' + escapeHtml(t("copyCmd")) + "</span>" +
+        "    </button>" +
+        "  </div>" +
+        "</div>";
+    }
+
+    var ctaBtnLabel = act.label;
+    if (currentPlat && (currentPlat.action === "download" || currentPlat.action === "install")) {
+      ctaBtnLabel = act.label + " " + currentPlat.label;
+    }
+
     var actionBlockHtml = "";
     if (isRepoLoading) {
       actionBlockHtml = '<div class="store-detail-action-area"><div class="store-skel store-skel-cta" aria-hidden="true"></div></div>';
@@ -872,16 +1023,20 @@
         '<div class="store-detail-action-area">' +
         osPickerHtml +
         '<button type="button" class="app-btn app-btn-primary store-detail-cta" data-pick-assets="1">' +
-        "  <span>" + escapeHtml(act.label) + "</span>" +
+        '  <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">' + escapeHtml(act.icon) + "</span>" +
+        "  <span>" + escapeHtml(ctaBtnLabel) + "</span>" +
         "</button>" +
+        macHintHtml +
         "</div>";
     } else {
       actionBlockHtml =
         '<div class="store-detail-action-area">' +
         osPickerHtml +
         '<a class="app-btn app-btn-primary store-detail-cta" href="' + escapeHtml(resolved ? resolved.url : (app.html_url || "#")) + '" target="_blank" rel="noopener noreferrer">' +
-        "  <span>" + escapeHtml(act.label) + "</span>" +
+        '  <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">' + escapeHtml(act.icon) + "</span>" +
+        "  <span>" + escapeHtml(ctaBtnLabel) + "</span>" +
         "</a>" +
+        macHintHtml +
         "</div>";
     }
 
@@ -976,6 +1131,23 @@
     document.addEventListener("click", function (e) {
       if (e.target.closest("[data-stop-card]")) return;
 
+      var copyBtn = e.target.closest("[data-copy-cmd]");
+      if (copyBtn) {
+        var cmdText = copyBtn.getAttribute("data-copy-cmd") || "";
+        var lblEl = copyBtn.querySelector(".store-mac-copy-label");
+        var icoEl = copyBtn.querySelector(".material-symbols-rounded");
+        if (cmdText && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(cmdText).catch(function () {});
+        }
+        if (lblEl) lblEl.textContent = t("copiedCmd");
+        if (icoEl) icoEl.textContent = "check";
+        setTimeout(function () {
+          if (lblEl) lblEl.textContent = t("copyCmd");
+          if (icoEl) icoEl.textContent = "content_copy";
+        }, 1800);
+        return;
+      }
+
       var pickBtn = e.target.closest("[data-pick-assets]");
       if (pickBtn) {
         var app = findAppById(state.activeAppId);
@@ -1058,6 +1230,10 @@
           writeLocalCache("org_list", data);
         }
         renderAll();
+        var initialOpen = new URLSearchParams(window.location.search).get("open");
+        if (initialOpen && findAppById(initialOpen.toLowerCase())) {
+          openDetail(initialOpen.toLowerCase());
+        }
       })
       .catch(function (err) {
         state.loadingList = false;

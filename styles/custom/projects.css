@@ -505,6 +505,73 @@
   font-size: 1.05rem;
 }
 
+.store-mac-hint {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--md-sys-color-surface-container-high);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.store-mac-hint-text {
+  margin: 0;
+  font-size: 0.73rem;
+  line-height: 1.42;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.store-mac-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface);
+}
+
+.store-mac-cmd-code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.71rem;
+  color: var(--md-sys-color-on-surface);
+}
+
+.store-mac-copy-btn {
+  flex: none;
+  border: none;
+  outline: none;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms ease, transform 120ms ease;
+}
+
+.store-mac-copy-btn:hover {
+  background: var(--tonal-hover);
+}
+
+.store-mac-copy-btn:active {
+  transform: scale(0.96);
+}
+
+.store-mac-copy-btn .material-symbols-rounded {
+  font-size: 0.9rem;
+}
+
 /* Optional Real Screenshots */
 .store-shots {
   display: flex;
@@ -898,8 +965,15 @@
 .store-asset-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+}
+
+.store-asset-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .store-asset-name {
@@ -908,6 +982,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.store-asset-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
 .store-asset-size {
