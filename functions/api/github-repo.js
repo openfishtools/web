@@ -3,30 +3,6 @@ const REPO_SLUG_RE = /^openfishtools\/[a-zA-Z0-9_.-]+$/i;
 const EDGE_CACHE_TTL_SEC = 60; // 1 minute edge cache, 0 browser cache
 const API_CACHE_HEADER = `public, max-age=0, s-maxage=${EDGE_CACHE_TTL_SEC}`;
 
-function parseVersionParts(tag) {
-  const m = String(tag || "").match(/(\d+(?:\.\d+)*)/);
-  if (!m) return null;
-  return m[1].split(".").map((n) => parseInt(n, 10) || 0);
-}
-
-function isReleaseNewer(candidate, baseline) {
-  if (!candidate) return false;
-  if (!baseline) return true;
-  const a = parseVersionParts(candidate.tag_name || candidate.name);
-  const b = parseVersionParts(baseline.tag_name || baseline.name);
-  if (a && b) {
-    const len = Math.max(a.length, b.length);
-    for (let i = 0; i < len; i++) {
-      const av = a[i] || 0;
-      const bv = b[i] || 0;
-      if (av !== bv) return av > bv;
-    }
-  }
-  const ta = Date.parse(candidate.published_at || "") || 0;
-  const tb = Date.parse(baseline.published_at || "") || 0;
-  return ta > tb;
-}
-
 const KNOWN_REPOS_FALLBACK = [
   { name: "Studio", homepage: "https://studio.cutefish.my.id" },
   { name: "CEP", homepage: "" },
@@ -171,42 +147,6 @@ function filterReleaseAssetsForTag(assets, tagName) {
   });
 }
 
-function extractLatestChangelogRelease(changelogMd, tagHint, repoSlug, sourceLabel) {
-  if (!changelogMd) return null;
-  const lines = String(changelogMd).split(/\r?\n/);
-  let foundTag = "";
-  const bodyLines = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const hMatch = line.match(/^##\s+\[?(v?\d+\.\d+\.\d+[^\s\]]*)\]?/i);
-    if (hMatch) {
-      if (!foundTag) {
-        const candidate = hMatch[1].startsWith("v") ? hMatch[1] : `v${hMatch[1]}`;
-        if (!tagHint || candidate.toLowerCase() === String(tagHint).toLowerCase()) {
-          foundTag = candidate;
-          continue;
-        }
-      } else {
-        break;
-      }
-    } else if (foundTag) {
-      bodyLines.push(line);
-    }
-  }
-  if (!foundTag) return null;
-  const body = bodyLines.join("\n").trim();
-  if (!body) return null;
-  return {
-    source: sourceLabel || "",
-    tag_name: foundTag,
-    name: foundTag,
-    body,
-    published_at: "",
-    html_url: `https://github.com/${repoSlug}/blob/HEAD/CHANGELOG.md`,
-    assets: []
-  };
-}
-
 function decodeHtmlEntities(str) {
   return String(str || "")
     .replace(/&lt;/g, "<")
@@ -285,6 +225,8 @@ async function fetchReleaseViaWeb(repo, sourceLabel) {
 
     return {
       source: sourceLabel || "",
+      repo,
+      repo_url: `https://github.com/${repo}`,
       tag_name: tag,
       name: tag,
       body,
@@ -297,7 +239,7 @@ async function fetchReleaseViaWeb(repo, sourceLabel) {
   }
 }
 
-function normalizeRelease(relJson, sourceLabel) {
+function normalizeRelease(relJson, sourceLabel, repoSlug) {
   if (!relJson) return null;
   const tag = relJson.tag_name || "";
   const rawAssets = Array.isArray(relJson.assets)
@@ -311,6 +253,8 @@ function normalizeRelease(relJson, sourceLabel) {
     : [];
   return {
     source: sourceLabel || "",
+    repo: repoSlug || "",
+    repo_url: repoSlug ? `https://github.com/${repoSlug}` : "",
     tag_name: tag,
     name: relJson.name || tag,
     body: relJson.body || "",
@@ -448,7 +392,7 @@ export async function onRequestGet(context) {
   }
 
   const memKey = `repo:${repo.toLowerCase()}`;
-  const cacheKey = new Request(`${reqUrl.origin}/api/github-repo?repo=${encodeURIComponent(repo.toLowerCase())}&v=8`, {
+  const cacheKey = new Request(`${reqUrl.origin}/api/github-repo?repo=${encodeURIComponent(repo.toLowerCase())}&v=9`, {
     method: "GET"
   });
 
@@ -458,6 +402,7 @@ export async function onRequestGet(context) {
   }
 
   const isStudio = repo.toLowerCase() === `${ORG_NAME}/studio`;
+  const standaloneRepoSlug = `${ORG_NAME}/Standalone`;
 
   try {
     const fetches = [
@@ -466,12 +411,8 @@ export async function onRequestGet(context) {
       fetchRawReadme(repo)
     ];
     if (isStudio) {
-      fetches.push(fetch(`https://api.github.com/repos/${ORG_NAME}/Standalone/releases/latest`, { headers }));
-      fetches.push(
-        fetch(`https://raw.githubusercontent.com/${ORG_NAME}/Studio/HEAD/CHANGELOG.md`, {
-          headers: { "User-Agent": "cutefish-web/2.0" }
-        }).then((r) => (r.ok ? r.text() : "")).catch(() => "")
-      );
+      fetches.push(fetch(`https://api.github.com/repos/${standaloneRepoSlug}/releases/latest`, { headers }));
+      fetches.push(fetchRawReadme(standaloneRepoSlug));
     }
 
     const results = await Promise.all(fetches);
@@ -479,82 +420,79 @@ export async function onRequestGet(context) {
     const relRes = results[1];
     const readmeMd = results[2];
     const standaloneRelRes = isStudio ? results[3] : null;
-    const studioChangelogMd = isStudio ? (results[4] || "") : "";
+    const standaloneReadmeMd = isStudio ? (results[4] || "") : "";
 
     const readmeMeta = parseReadmeHeader(readmeMd);
     const readmeSections = parseReadmeSections(readmeMd);
+    const standaloneReadmeSections = isStudio ? parseReadmeSections(standaloneReadmeMd) : null;
 
-    let mainRelease = relRes.ok ? normalizeRelease(await relRes.json(), isStudio ? "Studio" : "") : null;
+    let mainRelease = relRes.ok ? normalizeRelease(await relRes.json(), isStudio ? "Studio" : "", repo) : null;
     let standaloneRelease = standaloneRelRes && standaloneRelRes.ok
-      ? normalizeRelease(await standaloneRelRes.json(), "Standalone")
+      ? normalizeRelease(await standaloneRelRes.json(), "Standalone", standaloneRepoSlug)
       : null;
 
-    // If api.github.com was rate-limited (403/429), fall back to zero-rate-limit github.com web endpoints!
+    // If api.github.com was rate-limited (403/429), fall back to zero-rate-limit github.com web endpoints.
+    // Never fabricate or cross-merge release versions across repositories.
     const webFallbacks = [];
     if (!mainRelease && relRes.status !== 404) {
       webFallbacks.push(fetchReleaseViaWeb(repo, isStudio ? "Studio" : "").then((r) => { mainRelease = r; }));
     }
     if (isStudio && !standaloneRelease && (!standaloneRelRes || standaloneRelRes.status !== 404)) {
-      webFallbacks.push(fetchReleaseViaWeb(`${ORG_NAME}/Standalone`, "Standalone").then((r) => { standaloneRelease = r; }));
+      webFallbacks.push(fetchReleaseViaWeb(standaloneRepoSlug, "Standalone").then((r) => { standaloneRelease = r; }));
     }
     if (webFallbacks.length) {
       await Promise.all(webFallbacks);
     }
 
-    if (isStudio && studioChangelogMd) {
-      const targetTag = standaloneRelease ? standaloneRelease.tag_name : "";
-      const clRel = extractLatestChangelogRelease(studioChangelogMd, targetTag, `${ORG_NAME}/Studio`, "Studio")
-        || extractLatestChangelogRelease(studioChangelogMd, "", `${ORG_NAME}/Studio`, "Studio");
-      if (clRel && (!mainRelease || isReleaseNewer(clRel, mainRelease))) {
-        mainRelease = clRel;
-      } else if (mainRelease && standaloneRelease && isReleaseNewer(standaloneRelease, mainRelease) && !mainRelease.assets.length) {
-        mainRelease = null;
-      }
-    }
-
     const releases = [];
     if (mainRelease) releases.push(mainRelease);
     if (standaloneRelease) releases.push(standaloneRelease);
-    if (releases.length > 1 && isReleaseNewer(releases[1], releases[0])) {
-      releases.reverse();
-    }
-
-    let mergedRelease = mainRelease || standaloneRelease || null;
-    if (mainRelease && standaloneRelease) {
-      const primaryRel = isReleaseNewer(standaloneRelease, mainRelease) ? standaloneRelease : mainRelease;
-      const secondaryRel = primaryRel === standaloneRelease ? mainRelease : standaloneRelease;
-      const seenAsset = new Set();
-      const combinedAssets = [];
-      for (const a of [...primaryRel.assets, ...secondaryRel.assets]) {
-        if (!seenAsset.has(a.url)) {
-          seenAsset.add(a.url);
-          combinedAssets.push(a);
-        }
-      }
-      mergedRelease = {
-        ...primaryRel,
-        assets: combinedAssets
-      };
-    }
 
     const known = KNOWN_REPOS_FALLBACK.find((r) => `${ORG_NAME}/${r.name}`.toLowerCase() === repo.toLowerCase());
     const repoJson = repoRes.ok ? await repoRes.json() : null;
+    const resolvedRepo = (repoJson && repoJson.full_name) || repo;
+    const resolvedHomepage = sanitizeHttpUrl(repoJson && repoJson.homepage) || (known ? known.homepage : "");
+    const resolvedHtmlUrl = sanitizeHttpUrl(repoJson && repoJson.html_url) || `https://github.com/${resolvedRepo}`;
+
+    const components = isStudio
+      ? {
+          web: {
+            id: "studio",
+            label: "Studio",
+            repo: resolvedRepo,
+            html_url: resolvedHtmlUrl,
+            homepage: resolvedHomepage,
+            readme: readmeSections,
+            release: mainRelease
+          },
+          native: {
+            id: "standalone",
+            label: "Standalone",
+            repo: standaloneRepoSlug,
+            html_url: `https://github.com/${standaloneRepoSlug}`,
+            homepage: "",
+            readme: standaloneReadmeSections || { id: "", en: "" },
+            release: standaloneRelease
+          }
+        }
+      : null;
 
     if (!repoJson) {
       const stale = memCache.get(memKey);
-      if (stale && stale.release && !mergedRelease) {
+      if (stale && (stale.release || (stale.releases && stale.releases.length)) && !releases.length) {
         return jsonResponse(stale, 200, "public, max-age=120");
       }
       const fallbackPayload = {
-        repo,
+        repo: resolvedRepo,
         title: readmeMeta.title,
         tagline: readmeMeta.tagline,
-        homepage: known ? known.homepage : "",
-        html_url: `https://github.com/${repo}`,
+        homepage: resolvedHomepage,
+        html_url: resolvedHtmlUrl,
         description: readmeMeta.tagline,
         readme: readmeSections,
-        release: mergedRelease,
-        releases
+        release: mainRelease,
+        releases,
+        components
       };
       const out = jsonResponse(fallbackPayload, 200, API_CACHE_HEADER);
       if (edgeCache && typeof context.waitUntil === "function") {
@@ -564,15 +502,16 @@ export async function onRequestGet(context) {
     }
 
     const payload = {
-      repo: repoJson.full_name || repo,
+      repo: resolvedRepo,
       title: readmeMeta.title,
       tagline: readmeMeta.tagline,
-      homepage: sanitizeHttpUrl(repoJson.homepage) || (known ? known.homepage : ""),
-      html_url: sanitizeHttpUrl(repoJson.html_url),
+      homepage: resolvedHomepage,
+      html_url: resolvedHtmlUrl,
       description: String(repoJson.description || "").trim(),
       readme: readmeSections,
-      release: mergedRelease,
-      releases
+      release: mainRelease,
+      releases,
+      components
     };
 
     memCache.set(memKey, payload);
@@ -598,7 +537,8 @@ export async function onRequestGet(context) {
       description: readmeMeta.tagline,
       readme: readmeSections,
       release: null,
-      releases: []
+      releases: [],
+      components: null
     }, 200, "public, max-age=120");
   }
 }

@@ -449,6 +449,20 @@
   text-align: center;
 }
 
+.store-stat-link {
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 140ms ease, transform 120ms ease;
+}
+
+.store-stat-link:hover {
+  background: var(--tonal-hover);
+}
+
+.store-stat-link:active {
+  transform: scale(0.97);
+}
+
 .store-stat-val {
   font-family: system-ui, -apple-system, sans-serif;
   font-size: 0.84rem;
@@ -598,6 +612,24 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.store-head-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.store-repo-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .store-readme-visit {

@@ -3,7 +3,7 @@
 
   var API_BASE = "/api/github-repo";
   var DEFAULT_ICON = "https://raw.githubusercontent.com/openfishtools/.github/main/profile/assets/projects/openfishtools.svg";
-  var LS_PREFIX = "ofts_store_cache_v3_";
+  var LS_PREFIX = "ofts_store_cache_v4_";
 
   function readLocalCache(key) {
     try {
@@ -72,7 +72,12 @@
       zxpPackage: "Paket Ekstensi Adobe (.zxp)",
       macGatekeeperHint: "Jika macOS menahan pembukaan pertama kali, klik kanan aplikasi lalu pilih Open, atau jalankan perintah ini di Terminal:",
       copyCmd: "Salin",
-      copiedCmd: "Tersalin"
+      copiedCmd: "Tersalin",
+      version: "Versi",
+      size: "Ukuran",
+      source: "Sumber",
+      repo: "Repo",
+      openRelease: "Buka rilis di GitHub"
     },
     en: {
       searchPlaceholder: "Search apps...",
@@ -107,7 +112,12 @@
       zxpPackage: "Adobe Extension Package (.zxp)",
       macGatekeeperHint: "If macOS Gatekeeper blocks first launch, right-click the app and choose Open, or run in Terminal:",
       copyCmd: "Copy",
-      copiedCmd: "Copied"
+      copiedCmd: "Copied",
+      version: "Version",
+      size: "Size",
+      source: "Source",
+      repo: "Repo",
+      openRelease: "Open release on GitHub"
     }
   };
 
@@ -218,6 +228,39 @@
     return "web";
   }
 
+  function getPlatformComponent(app, plat, repoData) {
+    if (repoData && repoData.components) {
+      var key = plat && plat.componentKey
+        ? plat.componentKey
+        : (plat && plat.id === "web" ? "web" : "native");
+      var comp = repoData.components[key] || repoData.components.web || repoData.components.native;
+      if (comp) {
+        return {
+          isSplit: true,
+          key: key,
+          id: comp.id || key,
+          label: comp.label || "",
+          repo: comp.repo || repoData.repo || (app && app.repo) || "",
+          html_url: comp.html_url || repoData.html_url || (app && app.html_url) || "#",
+          homepage: comp.homepage || "",
+          readme: comp.readme || null,
+          release: comp.release || null
+        };
+      }
+    }
+    return {
+      isSplit: false,
+      key: "default",
+      id: (app && app.id) || "",
+      label: "",
+      repo: (repoData && repoData.repo) || (app && app.repo) || "",
+      html_url: (repoData && repoData.html_url) || (app && app.html_url) || "#",
+      homepage: (repoData && repoData.homepage) || (app && app.homepage) || "",
+      readme: (repoData && repoData.readme) || null,
+      release: (repoData && repoData.release) || null
+    };
+  }
+
   function getEffectivePlatforms(app, repoData) {
     var list = [];
     if (!repoData) {
@@ -226,11 +269,17 @@
       return [{ id: hasWeb ? "web" : "repo", label: hasWeb ? "Web" : "GitHub", action: hasWeb ? "visit" : "repo", url: fallbackUrl }];
     }
 
-    if (repoData.homepage) {
-      list.push({ id: "web", label: "Web", action: "visit", url: repoData.homepage });
+    var hasSplit = Boolean(repoData.components);
+    var webHomepage = (hasSplit && repoData.components.web && repoData.components.web.homepage) || repoData.homepage;
+    if (webHomepage) {
+      list.push({ id: "web", label: "Web", action: "visit", url: webHomepage, componentKey: hasSplit ? "web" : "" });
     }
 
-    var assets = (repoData.release && Array.isArray(repoData.release.assets)) ? repoData.release.assets : [];
+    var assetRelease = (hasSplit && repoData.components.native)
+      ? repoData.components.native.release
+      : repoData.release;
+    var assets = (assetRelease && Array.isArray(assetRelease.assets)) ? assetRelease.assets : [];
+    var assetCompKey = (hasSplit && repoData.components.native) ? "native" : "";
     var hasWin = false, hasMac = false, hasApk = false, hasZxp = false, hasArchive = false;
     for (var i = 0; i < assets.length; i++) {
       var n = String(assets[i].name || "").toLowerCase();
@@ -241,16 +290,16 @@
       else if (n.endsWith(".zip") || n.endsWith(".7z") || n.endsWith(".tar.gz")) hasArchive = true;
     }
 
-    if (hasWin) list.push({ id: "windows", label: "Windows", action: "download" });
-    if (hasMac) list.push({ id: "macos", label: "macOS", action: "download" });
-    if (hasApk) list.push({ id: "android", label: "Android", action: "download" });
-    if (hasZxp) list.push({ id: "zxp", label: "ZXP", action: "download" });
+    if (hasWin) list.push({ id: "windows", label: "Windows", action: "download", componentKey: assetCompKey });
+    if (hasMac) list.push({ id: "macos", label: "macOS", action: "download", componentKey: assetCompKey });
+    if (hasApk) list.push({ id: "android", label: "Android", action: "download", componentKey: assetCompKey });
+    if (hasZxp) list.push({ id: "zxp", label: "ZXP", action: "download", componentKey: assetCompKey });
     if (hasArchive && !hasWin && !hasMac && !hasApk) {
-      list.push({ id: "archive", label: "ZIP", action: "download" });
+      list.push({ id: "archive", label: "ZIP", action: "download", componentKey: assetCompKey });
     }
 
     if (!list.length) {
-      list.push({ id: "repo", label: "GitHub", action: "repo", url: (app && app.html_url) || "#" });
+      list.push({ id: "repo", label: "GitHub", action: "repo", url: (app && app.html_url) || "#", componentKey: hasSplit ? "web" : "" });
     }
 
     return list;
@@ -332,15 +381,16 @@
     return { title: title, subtitle: subtitle, badge: badge };
   }
 
-  function getMatchingAssets(repoData, platformId) {
-    if (!repoData || !repoData.release || !Array.isArray(repoData.release.assets)) return [];
+  function getMatchingAssets(repoData, platformId, activeComp) {
+    var rel = activeComp ? activeComp.release : (repoData && repoData.release);
+    if (!rel || !Array.isArray(rel.assets)) return [];
     var exts = OS_EXTENSIONS[platformId];
     if (!exts || !exts.length) return [];
-    var coreVerMatch = String(repoData.release.tag_name || "").match(/(\d+\.\d+\.\d+)/);
+    var coreVerMatch = String(rel.tag_name || "").match(/(\d+\.\d+\.\d+)/);
     var cleanVer = coreVerMatch ? coreVerMatch[1] : "";
     var semverRe = /(\d+\.\d+\.\d+)/;
 
-    var matched = repoData.release.assets.filter(function (asset) {
+    var matched = rel.assets.filter(function (asset) {
       var name = String(asset.name || "").toLowerCase();
       for (var i = 0; i < exts.length; i++) {
         if (name.endsWith(exts[i])) return true;
@@ -366,24 +416,25 @@
     return matched;
   }
 
-  function resolvePlatformTarget(app, plat, repoData) {
+  function resolvePlatformTarget(app, plat, repoData, activeComp) {
+    var fallbackUrl = (activeComp && activeComp.html_url) || (app && app.html_url) || "#";
     if (!plat) {
-      return { url: (app && app.html_url) || "#", assets: [] };
+      return { url: fallbackUrl, assets: [] };
     }
     if (plat.id === "web" || plat.id === "repo" || plat.action === "visit" || plat.action === "repo") {
       var liveWebUrl = plat.id === "web"
-        ? ((repoData && repoData.homepage) || plat.url || (app && app.html_url) || "#")
-        : (plat.url || (app && app.html_url) || "#");
+        ? ((activeComp && activeComp.homepage) || (repoData && repoData.homepage) || plat.url || fallbackUrl)
+        : (plat.url || fallbackUrl);
       return { url: liveWebUrl, assets: [] };
     }
-    var assets = getMatchingAssets(repoData, plat.id);
+    var assets = getMatchingAssets(repoData, plat.id, activeComp);
     if (assets.length === 1) {
       return { url: assets[0].url, assets: assets };
     }
     if (assets.length > 1) {
       return { url: "", assets: assets };
     }
-    return { url: plat.url || (app && app.html_url) || "#", assets: [] };
+    return { url: plat.url || fallbackUrl, assets: [] };
   }
 
   function fetchRepoData(app) {
@@ -392,7 +443,7 @@
     if (state.repoCache[slug] || state.repoLoading[slug]) return;
 
     state.repoLoading[slug] = true;
-    fetch(API_BASE + "?v=8&repo=" + encodeURIComponent(slug), { cache: "no-store" })
+    fetch(API_BASE + "?v=9&repo=" + encodeURIComponent(slug), { cache: "no-store" })
       .then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
@@ -417,14 +468,17 @@
 
   var assetCloseTimer = null;
 
-  function openAssetSheet(app, plat, assets) {
+  function openAssetSheet(app, plat, assets, activeComp) {
     if (!els.assetBackdrop || !els.assetList) return;
     if (assetCloseTimer) {
       clearTimeout(assetCloseTimer);
       assetCloseTimer = null;
     }
+    var verTag = activeComp && activeComp.release ? (activeComp.release.tag_name || activeComp.release.name || "") : "";
     if (els.assetTitle) els.assetTitle.textContent = t("chooseFile");
-    if (els.assetSub) els.assetSub.textContent = t("chooseFileSub") + " " + plat.label + " (" + app.name + ")";
+    if (els.assetSub) {
+      els.assetSub.textContent = t("chooseFileSub") + " " + plat.label + " (" + app.name + (verTag ? " · " + verTag : "") + ")";
+    }
 
     els.assetList.innerHTML = assets.map(function (asset) {
       var sizeStr = formatBytes(asset.size);
@@ -821,9 +875,12 @@
         "</div>";
     }
 
-    var releaseList = repoData && Array.isArray(repoData.releases) && repoData.releases.length
-      ? repoData.releases
-      : (repoData && repoData.release ? [repoData.release] : []);
+    var activeComp = isRepoLoading ? null : getPlatformComponent(app, currentPlat, repoData);
+    var activeRelease = activeComp ? activeComp.release : null;
+    var activeRepoUrl = (activeComp && activeComp.html_url) || app.html_url || "#";
+    var splitChipHtml = (activeComp && activeComp.isSplit && activeComp.label)
+      ? '<span class="store-repo-chip">' + escapeHtml(activeComp.label) + "</span>"
+      : "";
 
     var releaseHtml = "";
     if (isRepoLoading) {
@@ -836,43 +893,44 @@
         '  <div class="store-skel store-skel-line"></div>' +
         '  <div class="store-skel store-skel-line is-short"></div>' +
         "</section>";
-    } else if (releaseList.length > 1) {
-      releaseHtml = releaseList.map(function (rel) {
-        var verLabel = rel.tag_name || rel.name || "";
-        var dateStr = formatDate(rel.published_at);
-        var heading = t("whatsNew") + (rel.source ? " · " + rel.source : "");
-        return (
-          '<section class="app-card store-detail-release">' +
-          '  <div class="store-release-head">' +
-          '    <h3 class="store-subhead">' + escapeHtml(heading) + "</h3>" +
-          '    <div class="store-release-meta">' +
-          (verLabel ? '<span class="store-version-pill">' + escapeHtml(verLabel) + "</span>" : "") +
-          (dateStr ? '<span class="store-release-date">' + escapeHtml(dateStr) + "</span>" : "") +
-          "    </div>" +
-          "  </div>" +
-          renderMarkdownHtml(rel.body, { skipVersionHeading: true, repoUrl: app.html_url, emptyText: t("noChangelog") }) +
-          "</section>"
-        );
-      }).join("");
-    } else if (releaseList.length === 1) {
-      var rel = releaseList[0];
-      var verLabel = rel.tag_name || rel.name || "";
-      var dateStr = formatDate(rel.published_at);
+    } else if (activeRelease) {
+      var verLabel = activeRelease.tag_name || activeRelease.name || "";
+      var dateStr = formatDate(activeRelease.published_at);
+      var relLink = activeRelease.html_url || (activeRepoUrl !== "#" ? activeRepoUrl.replace(/\/+$/, "") + "/releases" : "");
       releaseHtml =
         '<section class="app-card store-detail-release">' +
         '  <div class="store-release-head">' +
-        '    <h3 class="store-subhead">' + escapeHtml(t("whatsNew")) + "</h3>" +
+        '    <div class="store-head-title-row">' +
+        '      <h3 class="store-subhead">' + escapeHtml(t("whatsNew")) + "</h3>" +
+        splitChipHtml +
+        "    </div>" +
         '    <div class="store-release-meta">' +
         (verLabel ? '<span class="store-version-pill">' + escapeHtml(verLabel) + "</span>" : "") +
         (dateStr ? '<span class="store-release-date">' + escapeHtml(dateStr) + "</span>" : "") +
+        (relLink
+          ? '<a class="app-icon-btn store-readme-visit" href="' + escapeHtml(relLink) + '" target="_blank" rel="noopener noreferrer" aria-label="' + escapeHtml(t("openRelease")) + '" title="' + escapeHtml(t("openRelease")) + '">' +
+            '  <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">arrow_outward</span>' +
+            "</a>"
+          : "") +
         "    </div>" +
         "  </div>" +
-        renderMarkdownHtml(rel.body, { skipVersionHeading: true, repoUrl: app.html_url, emptyText: t("noChangelog") }) +
+        renderMarkdownHtml(activeRelease.body, { skipVersionHeading: true, repoUrl: activeRepoUrl, emptyText: t("noChangelog") }) +
         "</section>";
     } else if (slug) {
+      var noRelUrl = activeRepoUrl !== "#" ? activeRepoUrl.replace(/\/+$/, "") + "/releases" : "";
       releaseHtml =
         '<section class="app-card store-detail-release">' +
-        '  <h3 class="store-subhead">' + escapeHtml(t("whatsNew")) + "</h3>" +
+        '  <div class="store-release-head">' +
+        '    <div class="store-head-title-row">' +
+        '      <h3 class="store-subhead">' + escapeHtml(t("whatsNew")) + "</h3>" +
+        splitChipHtml +
+        "    </div>" +
+        (noRelUrl
+          ? '<a class="app-icon-btn store-readme-visit" href="' + escapeHtml(noRelUrl) + '" target="_blank" rel="noopener noreferrer" aria-label="' + escapeHtml(t("openRelease")) + '" title="' + escapeHtml(t("openRelease")) + '">' +
+            '  <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">arrow_outward</span>' +
+            "</a>"
+          : "") +
+        "  </div>" +
         '  <p class="store-changelog-empty">' + escapeHtml(t("noRelease")) + "</p>" +
         "</section>";
     }
@@ -924,7 +982,8 @@
 
     var appTitle = (repoData && repoData.title) || app.name;
     var appTagline = (repoData && repoData.tagline) || app.tagline || app.description || "";
-    var readmeText = repoData && repoData.readme ? pickLocale(repoData.readme) : "";
+    var activeReadmeSource = (activeComp && activeComp.readme) || (repoData && repoData.readme) || null;
+    var readmeText = activeReadmeSource ? pickLocale(activeReadmeSource) : "";
     var aboutHtml = "";
     if (isRepoLoading) {
       aboutHtml =
@@ -932,31 +991,31 @@
         '<div class="store-skel store-skel-line"></div>' +
         '<div class="store-skel store-skel-line is-short"></div>';
     } else if (readmeText) {
-      aboutHtml = renderMarkdownHtml(readmeText, { repoUrl: app.html_url, emptyText: t("noDesc") });
+      aboutHtml = renderMarkdownHtml(readmeText, { repoUrl: activeRepoUrl, emptyText: t("noDesc") });
     } else {
       aboutHtml = '<p class="store-about-text">' + escapeHtml((repoData && repoData.description) || app.description || t("noDesc")) + "</p>";
     }
 
-    var readmeLink = app.html_url ? app.html_url.replace(/\/+$/, "") + "#readme" : "#";
+    var readmeLink = activeRepoUrl && activeRepoUrl !== "#" ? activeRepoUrl.replace(/\/+$/, "") + "#readme" : "#";
 
-    var bannerVersion = repoData && repoData.release && (repoData.release.tag_name || repoData.release.name)
-      ? (repoData.release.tag_name || repoData.release.name)
+    var bannerVersion = activeRelease && (activeRelease.tag_name || activeRelease.name)
+      ? (activeRelease.tag_name || activeRelease.name)
       : "";
 
-    var resolved = isRepoLoading ? null : resolvePlatformTarget(app, currentPlat, repoData);
+    var resolved = isRepoLoading ? null : resolvePlatformTarget(app, currentPlat, repoData, activeComp);
     var statBoxes = [];
     if (!isRepoLoading) {
       if (bannerVersion) {
-        statBoxes.push({ label: getLang() === "id" ? "Versi" : "Version", value: bannerVersion });
+        statBoxes.push({ label: t("version"), value: bannerVersion });
       }
       if (currentPlat && currentPlat.id === "web") {
-        statBoxes.push({ label: "Platform", value: t("webApp") });
+        statBoxes.push({ label: t("platform"), value: t("webApp") });
       } else if (resolved && resolved.assets.length >= 1) {
         var primaryAsset = resolved.assets[0];
         var primaryName = String(primaryAsset.name || "");
         var extStr = primaryName.indexOf(".") !== -1 ? primaryName.split(".").pop().toUpperCase() : "";
         if (primaryAsset.size) {
-          statBoxes.push({ label: getLang() === "id" ? "Ukuran" : "Size", value: formatBytes(primaryAsset.size) });
+          statBoxes.push({ label: t("size"), value: formatBytes(primaryAsset.size) });
         }
         if (extStr) {
           var fmtVal = "." + extStr;
@@ -970,13 +1029,28 @@
           statBoxes.push({ label: "Format", value: fmtVal });
         }
       } else {
-        statBoxes.push({ label: getLang() === "id" ? "Sumber" : "Source", value: "GitHub" });
+        statBoxes.push({ label: t("source"), value: "GitHub" });
+      }
+      if (activeComp && activeComp.isSplit && activeComp.label) {
+        statBoxes.push({
+          label: t("repo"),
+          value: activeComp.label,
+          href: activeComp.html_url
+        });
       }
     }
 
     var statBoxesHtml = statBoxes.length
       ? '<div class="store-stat-row">' +
         statBoxes.map(function (b) {
+          if (b.href && b.href !== "#") {
+            return (
+              '<a class="app-stat-box store-stat-box store-stat-link" href="' + escapeHtml(b.href) + '" target="_blank" rel="noopener noreferrer">' +
+              '  <span class="app-stat-label">' + escapeHtml(b.label) + "</span>" +
+              '  <span class="store-stat-val">' + escapeHtml(b.value) + "</span>" +
+              "</a>"
+            );
+          }
           return (
             '<div class="app-stat-box store-stat-box">' +
             '  <span class="app-stat-label">' + escapeHtml(b.label) + "</span>" +
@@ -1061,7 +1135,10 @@
       "</section>" +
       '<section class="app-card store-detail-about">' +
       '  <div class="store-about-head">' +
-      '    <h3 class="store-subhead">readme.md</h3>' +
+      '    <div class="store-head-title-row">' +
+      '      <h3 class="store-subhead">readme.md</h3>' +
+      splitChipHtml +
+      "    </div>" +
       '    <a class="app-icon-btn store-readme-visit" href="' + escapeHtml(readmeLink) + '" target="_blank" rel="noopener noreferrer" aria-label="Visit readme.md" title="readme.md">' +
       '      <span class="material-symbols-rounded notranslate" translate="no" aria-hidden="true">arrow_outward</span>' +
       "    </a>" +
@@ -1156,9 +1233,10 @@
         var plats = getEffectivePlatforms(app, repoData);
         var plat = plats.find(function (p) { return p.id === state.selectedPlatformId; }) || plats[0];
         if (!plat) return;
-        var assets = getMatchingAssets(repoData, plat.id);
+        var activeComp = getPlatformComponent(app, plat, repoData);
+        var assets = getMatchingAssets(repoData, plat.id, activeComp);
         if (assets.length > 1) {
-          openAssetSheet(app, plat, assets);
+          openAssetSheet(app, plat, assets, activeComp);
         }
         return;
       }
@@ -1172,7 +1250,18 @@
 
       var osBtn = e.target.closest("[data-select-os]");
       if (osBtn) {
-        state.selectedPlatformId = osBtn.getAttribute("data-select-os");
+        var nextPlatId = osBtn.getAttribute("data-select-os");
+        var curApp = findAppById(state.activeAppId);
+        var curRepoData = curApp && curApp.repo ? state.repoCache[curApp.repo] : null;
+        var curPlats = curApp ? getEffectivePlatforms(curApp, curRepoData) : [];
+        var prevPlat = curPlats.find(function (p) { return p.id === state.selectedPlatformId; });
+        var nextPlat = curPlats.find(function (p) { return p.id === nextPlatId; });
+        var prevCompKey = prevPlat ? (prevPlat.componentKey || (prevPlat.id === "web" ? "web" : "native")) : "";
+        var nextCompKey = nextPlat ? (nextPlat.componentKey || (nextPlat.id === "web" ? "web" : "native")) : "";
+        if (prevCompKey !== nextCompKey) {
+          state.readmeExpanded = false;
+        }
+        state.selectedPlatformId = nextPlatId;
         renderDetail();
         return;
       }
